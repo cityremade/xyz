@@ -4,6 +4,7 @@ export default {
   confirm: 'Confirm',
   confirm_delete:
     'Are you sure you want to delete this feature? \nThis cannot be undone.',
+  consent_title: 'Consent',
   create: 'Create',
   csv_upload_failed: 'Data import failed, please try again.',
   csv_upload_import: 'Import From CSV',
@@ -100,6 +101,7 @@ export default {
   location_remove: 'Remove feature from selection',
   location_save: 'Save changes to cloud',
   location_save_changes: 'Save your changes to this location?',
+  location_edit_discard: 'Discard the changes to the location geometry?',
   location_zoom: 'Zoom map to feature bounds',
   location_update_failed: 'Location update has failed.',
   locations: 'Locations',

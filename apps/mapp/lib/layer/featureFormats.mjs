@@ -32,8 +32,7 @@ export function cluster(layer, features) {
 
     const count = vals.shift();
 
-    layer.cluster.max_size =
-      layer.cluster.max_size > count ? layer.cluster.max_size : count;
+    layer.cluster.max_size = Math.max(layer.cluster.max_size, count);
 
     const id = vals.shift();
 
@@ -74,7 +73,7 @@ export function geojson(layer, features) {
 
   mapp.layer.featureFields.reset(layer);
 
-  return features.map((feature) => {
+  const olFeatures = features.map((feature) => {
     // Populate featureFields values array with feature property values.
     layer.params.fields?.forEach((field) => {
       layer.featureFields[field].values.push(feature.properties[field]);
@@ -89,6 +88,11 @@ export function geojson(layer, features) {
       ...feature.properties,
     });
   });
+
+  // Process featureFields for dynamic theming.
+  void mapp.layer.featureFields.process(layer);
+
+  return olFeatures;
 }
 
 /**
@@ -144,7 +148,7 @@ export function wkt(layer, features) {
   });
 
   // Process featureFields for dynamic theming.
-  mapp.layer.featureFields.process(layer);
+  void mapp.layer.featureFields.process(layer);
 
   return olFeatures;
 }
@@ -161,6 +165,8 @@ The feature properties are assigned to the layer.featuresObject{} with the featu
 
 The layer.params.fields[] property values will be added to the layer.featureFields field values arrays to be processed by the featureFields.process() method.
 
+The id is the first entry in a feature record. The query responds with a single id column for an id field, eg. the id field of a theme on the qID. The id field is therefore read from the first entry, as the id field in the wkt featureFormats method.
+
 @param {layer} layer A decorated mapp layer object.
 @param {array} features An array of WKT features.
 @property {Object} layer.featuresObject Store feature properties with the feature ID as property key for lookup in the featureStyle method.
@@ -170,22 +176,23 @@ The layer.params.fields[] property values will be added to the layer.featureFiel
 export function wkt_properties(layer, features) {
   mapp.layer.featureFields.reset(layer);
 
+  // Append params.fields to the id which is the first entry in a feature record. The id field is not repeated in the record.
+  const fields = Array.from(new Set(['id', ...(layer.params.fields ?? [])]));
+
   for (const feature of features) {
-    const properties = {
-      id: feature[0],
-    };
+    const properties = {};
 
     // Assign field key and value to properties object
-    layer.params.fields?.forEach((field, i) => {
-      layer.featureFields[field].values.push(feature[i + 1]);
+    fields.forEach((field, i) => {
+      layer.featureFields?.[field]?.values.push(feature[i]);
 
-      properties[field] = feature[i + 1];
+      properties[field] = feature[i];
     });
 
-    layer.featuresObject[feature.shift()] = properties;
+    layer.featuresObject[properties.id] = properties;
   }
 
-  mapp.layer.featureFields.process(layer);
+  void mapp.layer.featureFields.process(layer);
 }
 
 /**
@@ -240,6 +247,8 @@ const cellGeomMap = new Map();
 export async function wkth3(layer, features) {
   const h3js = await mapp.utils.esmImport('h3-js@4.4.0');
 
+  if (h3js instanceof Error) return [];
+
   if (!Array.isArray(features)) return;
 
   mapp.layer.featureFields.reset(layer);
@@ -283,7 +292,7 @@ export async function wkth3(layer, features) {
   });
 
   // Process featureFields for dynamic theming.
-  mapp.layer.featureFields.process(layer);
+  void mapp.layer.featureFields.process(layer);
 
   return olFeatures;
 }

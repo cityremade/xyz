@@ -45,10 +45,7 @@ export default async function nnearest(params) {
         label: params.layer.cluster?.label || params.layer.qID,
         layer: params.layer.key,
         locale: params.mapview.locale.key,
-        n:
-          featureProperties.count > (params.max || 99)
-            ? params.max || 99
-            : featureProperties.count,
+        n: Math.min(featureProperties.count, params.max || 99),
         qID: params.layer.qID,
         table: params.table,
         x: coords[0],
@@ -60,7 +57,7 @@ export default async function nnearest(params) {
     (li) => mapp.utils.html.node`<li 
     onclick=${(e) => {
       params.mapview.popup(null);
-      mapp.location.get({
+      void mapp.location.get({
         id: li.id,
         layer: params.layer,
         marker: ol.proj.transform(

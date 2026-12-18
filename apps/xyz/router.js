@@ -7,12 +7,14 @@ Creates an express router object with base xyz endpoints.
 @requires cookie-parser HTTP cookie parsing middleware
 @requires express-rate-limit Rate limiting middleware
 @requires /utils/processEnv
+@requires /utils/telemetry
 
 @module router
 */
 import { resolve } from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
+import cors from './mod/middleware/cors.js';
 import './mod/utils/processEnv.js';
 import rateLimit from 'express-rate-limit';
 import provider from './mod/provider/_provider.js';
@@ -23,6 +25,7 @@ import login from './mod/user/login.js';
 import logout from './mod/user/logout.js';
 import register from './mod/user/register.js';
 import verify from './mod/user/verify.js';
+import { requestSpan } from './mod/utils/telemetry.js';
 import view from './mod/view.js';
 import workspace from './mod/workspace/_workspace.js';
 
@@ -55,9 +58,18 @@ function createRouter(middleWare = []) {
     validate: { xForwardedForHeader: false },
   });
 
+  // CORS headers are set before the rate limit so that limited responses are readable cross-origin.
+  router.use(cors);
+
   router.use(limiter);
 
   router.use(cookieParser());
+
+  // API responses are user and role specific. Browsers may store them but must revalidate with the ETag (304) before reuse.
+  router.use(`${xyzEnv.DIR}/api`, (req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-cache');
+    next();
+  });
 
   const staticOptions = {
     redirect: false,
@@ -68,16 +80,11 @@ function createRouter(middleWare = []) {
     },
   };
 
-  const docsDir = resolve(xyzEnv.XYZ_CWD || process.cwd(), 'docs');
-  router.use(
-    `${xyzEnv.DIR}/docs`,
-    express.static(docsDir, {
-      extensions: ['html'],
-    }),
-  );
-
   router.use(`${xyzEnv.DIR}/public`, express.static(publicDir, staticOptions));
   router.use(xyzEnv.DIR, express.static(publicDir, staticOptions));
+
+  // Requests not served as static files are traced with a root span.
+  router.use(requestSpan);
 
   router.get(`${xyzEnv.DIR}/api/provider{/:provider}`, middleWare, provider);
 

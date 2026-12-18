@@ -56,12 +56,15 @@ export default async function register(req, res) {
     `${xyzEnv.TITLE}=null; Max-Age=0; ${xyzEnv.COOKIE_PROPS}`,
   );
 
+  // The reset flag indicates whether the user is requesting a password reset.
+  req.params.reset ??= req.query.reset;
+
   req.params.template = req.params.reset
     ? 'password_reset_view'
     : 'register_view';
 
   // Get request for registration form view.
-  view(req, res);
+  return view(req, res);
 }
 
 /**
@@ -95,8 +98,7 @@ async function registerUserBody(req, res) {
   const date = new Date().toISOString().replace(/\..*/, '');
 
   const expiry_date = Number.parseInt(
-    (new Date().getTime() + xyzEnv.APPROVAL_EXPIRY * 1000 * 60 * 60 * 24) /
-      1000,
+    (Date.now() + xyzEnv.APPROVAL_EXPIRY * 1000 * 60 * 60 * 24) / 1000,
   );
 
   const USER = {
@@ -274,8 +276,7 @@ async function passwordReset(req, res) {
   const date = new Date().toISOString().replace(/\..*/, '');
 
   const expiry_date = Number.parseInt(
-    (new Date().getTime() + xyzEnv.APPROVAL_EXPIRY * 1000 * 60 * 60 * 24) /
-      1000,
+    (Date.now() + xyzEnv.APPROVAL_EXPIRY * 1000 * 60 * 60 * 24) / 1000,
   );
 
   const VALUES = [

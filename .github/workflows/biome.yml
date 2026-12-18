@@ -7,13 +7,20 @@ on:
 
 jobs:
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Biome
-        uses: biomejs/setup-biome@a05c02a1304287da45f13648675a70d5841acdbc
+        uses: biomejs/setup-biome@77af1e9ce0cc32955e83b0c3e30c28ae3b81cab7
         with:
           version: 2.2.6
       - name: Run Biome
         run: biome ci .
+      # The mapp library must work without the MAPP.UI library in apps/ui.
+      - name: Check that the mapp library doesn't reference the ui library
+        run: |
+          if grep -rnE "mapp\??\.ui\b|['\"][^'\"]*apps/ui|['\"](\.\.?/)+ui[/.]" apps/mapp/lib; then
+            echo "The mapp library in apps/mapp must not reference the MAPP.UI library."
+            exit 1
+          fi

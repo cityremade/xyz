@@ -4,8 +4,13 @@
 The module exports the modify interaction method which is bound to a mapview in the [decorator]{@link module:/mapview~decorate} method.
 
 @requires /dictionary
+@requires /mapview/contextMenu
+@requires /mapview/interactions/finish
 @module /mapview/interactions/modify
 */
+
+import contextMenu from '../contextMenu.mjs';
+import finishCurrent from './finish.mjs';
 
 /**
 @function modify
@@ -15,23 +20,28 @@ Defines the behaviour for a modification interaction performed on the map.
 @param {mapview} mapview The mapview object to which the interaction will be added.
 */
 export default function modify(params, mapview = this) {
-  // Finish the current interaction.
-  mapview.interaction?.finish();
+  // Finish the current interaction and any interaction started by its callback.
+  // The current interaction must not be overwritten if it could not be finished.
+  if (!finishCurrent(mapview, () => modify(params, mapview))) return;
 
-  mapview.interaction = {
-    deleteCondition: (e) => deleteCondition(e, mapview),
+  const interaction = {
+    // The delete vertex popup acts on its own interaction.
+    deleteCondition: (e) => deleteCondition(e, interaction, mapview),
 
-    finish: finish.bind(mapview),
+    // The finish method acts on its own interaction, which may no longer be the current mapview.interaction.
+    finish: (feature) => finish(feature, interaction, mapview),
 
     format: new ol.format.GeoJSON(),
 
-    getFeature: getFeature.bind(mapview),
+    // The getFeature method reads the feature of its own interaction.
+    getFeature: () => getFeature(interaction, mapview),
 
     Layer: new ol.layer.Vector({
       zIndex: Infinity,
     }),
 
-    modifyend: mapp.ui?.elements.contextMenu.modify.bind(mapview),
+    // The context menu acts on its own interaction.
+    modifyend: (e) => contextMenu.modify.call(mapview, e, interaction),
 
     Style: [
       new ol.style.Style({
@@ -72,6 +82,8 @@ export default function modify(params, mapview = this) {
     ...params,
   };
 
+  mapview.interaction = interaction;
+
   mapview.Map.getTargetElement().style.cursor = 'crosshair';
 
   mapview.interaction.source.addFeature(mapview.interaction.Feature);
@@ -92,14 +104,14 @@ export default function modify(params, mapview = this) {
   @param {Object} e The event object.
   */
   function escape(e) {
-    e.key === 'Escape' && mapview.interaction.finish();
+    e.key === 'Escape' && interaction.finish();
   }
 
   // Store the handler on the interaction so finish() can remove the exact listener that was added.
-  mapview.interaction.escape = escape;
+  interaction.escape = escape;
 
   //End the modification on escape key.
-  document.addEventListener('keyup', mapview.interaction.escape);
+  document.addEventListener('keyup', interaction.escape);
 
   mapview.interaction.interaction = new ol.interaction.Modify(
     mapview.interaction,
@@ -108,6 +120,11 @@ export default function modify(params, mapview = this) {
   // Will clear remove vertex popup.
   mapview.interaction.interaction.on('modifystart', (e) => {
     mapview.popup(null);
+  });
+
+  // The interaction has changes once the feature has been modified, eg. to confirm the cancel of a location interaction.
+  mapview.interaction.interaction.on('modifyend', () => {
+    interaction.changed = true;
   });
 
   if (typeof mapview.interaction.modifyend === 'function') {
@@ -128,43 +145,55 @@ export default function modify(params, mapview = this) {
 @function finish
 @description
 Ends the modification interaction, cleans up event listeners, and removes the interaction from the map.
+
+The method acts on the interaction it was created for and only runs once. The mapview.interaction is deleted after the callback if it is still the finished interaction. A callback may have started a new interaction.
 @param {Object} feature The modified feature to be passed to the callback function.
+@param {Object} interaction The modify interaction to finish.
+@param {mapview} mapview The mapview of the interaction.
 */
-function finish(feature) {
+function finish(feature, interaction, mapview) {
+  if (interaction.finished) return;
+
+  interaction.finished = true;
+
   //Remove the escape key event listener
-  document.removeEventListener('keyup', this.interaction.escape);
+  document.removeEventListener('keyup', interaction.escape);
 
   // Remove snap interaction.
-  this.interaction.snap?.remove?.();
+  interaction.snap?.remove?.();
 
   // Reset the cursor style.
-  this.Map.getTargetElement().style.cursor = 'default';
+  mapview.Map.getTargetElement().style.cursor = 'default';
 
   // Remove popup from mapview.
-  this.popup(null);
+  mapview.popup(null);
 
   // Remove interaction from mapview.Map.
-  this.Map.removeInteraction(this.interaction.interaction);
+  mapview.Map.removeInteraction(interaction.interaction);
 
   // Clear the modify source.
-  this.interaction.source.clear();
+  interaction.source.clear();
 
   // Remove draw Layer from mapview.Map.
-  this.Map.removeLayer(this.interaction.Layer);
+  mapview.Map.removeLayer(interaction.Layer);
 
-  this.interaction.callback?.(feature);
+  interaction.callback?.(feature);
+
+  if (mapview.interaction === interaction) delete mapview.interaction;
 }
 
 /**
 @function getFeature
 @description Returns the modified feature as a GeoJSON object.
+@param {Object} interaction The modify interaction which holds the feature.
+@param {mapview} mapview The mapview of the interaction.
 @returns {Object} The modified feature in GeoJSON format.
 */
-function getFeature() {
+function getFeature(interaction, mapview) {
   return JSON.parse(
-    this.interaction.format.writeFeature(this.interaction.Feature, {
-      dataProjection: 'EPSG:' + this.interaction.srid || this.srid,
-      featureProjection: 'EPSG:' + this.srid,
+    interaction.format.writeFeature(interaction.Feature, {
+      dataProjection: `EPSG:${interaction.srid || mapview.srid}`,
+      featureProjection: 'EPSG:' + mapview.srid,
     }),
   );
 }
@@ -173,14 +202,15 @@ function getFeature() {
 @function deleteCondition
 @description Handles single-click events by displaying the vertex deletion action for eligible geometries.
 @param {object} e The interaction event object.
-@param {mapview} mapview
+@param {Object} interaction The modify interaction of the clicked feature.
+@param {mapview} mapview The mapview of the interaction.
 */
-function deleteCondition(e, mapview) {
+function deleteCondition(e, interaction, mapview) {
   if (e.type !== 'singleclick') return;
 
   const params = {};
 
-  params.geom = mapview.interaction.Feature.getGeometry();
+  params.geom = interaction.Feature.getGeometry();
 
   params.geomType = params.geom.getType();
 
@@ -194,18 +224,21 @@ function deleteCondition(e, mapview) {
   // Only allow to remove vertex on linestring with more than 2.
   if (params.geomType === 'LineString' && params.coords.length > 2) {
     params.content.push(mapp.utils.html`<li
-      onclick=${() => removeVertex(e, mapview)}>
+      onclick=${() => removeVertex(e, interaction, mapview)}>
       ${mapp.dictionary.delete_vertex}`);
   }
 
-  // Only allow to delete vertex on polygon with more than 3.
-  if (params.geomType === 'Polygon' && params.coords[0].length > 3) {
+  // Only allow to delete vertex on a polygon ring with more than 3 vertices. The ring may be a hole.
+  if (
+    params.geomType === 'Polygon' &&
+    closestRingLength(params.geom, e.coordinate) > 4
+  ) {
     params.content.push(mapp.utils.html`<li
-      onclick=${() => removeVertex(e, mapview)}>
+      onclick=${() => removeVertex(e, interaction, mapview)}>
       ${mapp.dictionary.delete_vertex}`);
   }
 
-  multipolygon(e, mapview, params);
+  multipolygon(e, interaction, mapview, params);
 
   // Set popup
   mapview.popup({
@@ -214,17 +247,52 @@ function deleteCondition(e, mapview) {
   });
 }
 
-function removeVertex(e, mapview) {
-  mapview.interaction.interaction.removePoint();
-  mapview.interaction.vertices.push(
-    mapview.interaction.Feature.getGeometry().getClosestPoint(e.coordinate),
+/**
+@function closestRingLength
+@description
+Returns the number of coordinates of the polygon ring closest to a coordinate. The ring may be the exterior ring or a hole. The Openlayers Modify interaction doesn't remove a vertex from a ring with 4 coordinates, because a ring is closed with its first coordinate.
+
+@param {ol.geom.Polygon} polygon The polygon geometry.
+@param {Array<number>} coordinate The clicked coordinate.
+@returns {number} The number of coordinates of the closest ring.
+*/
+function closestRingLength(polygon, coordinate) {
+  let ringLength;
+  let minDist = Infinity;
+
+  for (const ring of polygon.getCoordinates()) {
+    const [x, y] = new ol.geom.LineString(ring).getClosestPoint(coordinate);
+
+    const dist = (x - coordinate[0]) ** 2 + (y - coordinate[1]) ** 2;
+
+    if (dist < minDist) {
+      minDist = dist;
+      ringLength = ring.length;
+    }
+  }
+
+  return ringLength;
+}
+
+/**
+@function removeVertex
+@description Removes the clicked vertex from the feature of the modify interaction and shows the save and cancel context menu.
+
+@param {Object} e The event object.
+@param {Object} interaction The modify interaction of the clicked feature.
+@param {mapview} mapview The mapview of the interaction.
+*/
+function removeVertex(e, interaction, mapview) {
+  interaction.interaction.removePoint();
+  interaction.vertices.push(
+    interaction.Feature.getGeometry().getClosestPoint(e.coordinate),
   );
   mapview.popup(null);
 
   // Display save/cancel popup.
-  mapview.interaction.interaction.dispatchEvent({
+  interaction.interaction.dispatchEvent({
     type: 'modifyend',
-    features: new ol.Collection([mapview.interaction.Feature]),
+    features: new ol.Collection([interaction.Feature]),
   });
 }
 
@@ -233,10 +301,11 @@ function removeVertex(e, mapview) {
 @description Adds the vertex deletion action when the selected polygon ring has enough vertices.
 
 @param {Object} e The event object.
+@param {Object} interaction The modify interaction of the clicked feature.
 @param {Object} mapview The mapview object.
 @param {Object} params The parameters object containing geometry information.
 */
-function multipolygon(e, mapview, params) {
+function multipolygon(e, interaction, mapview, params) {
   if (params.geomType !== 'MultiPolygon') return;
 
   params.clickedPolyIndex = -1;
@@ -252,13 +321,13 @@ function multipolygon(e, mapview, params) {
     if (dist < params.minDist) {
       params.minDist = dist;
       params.clickedPolyIndex = idx;
-      params.ringLength = poly.getCoordinates()[0].length;
+      params.ringLength = closestRingLength(poly, e.coordinate);
     }
   });
 
   if (params.ringLength > 4) {
     params.content.push(mapp.utils.html`<li
-    onclick=${() => removeVertex(e, mapview)}>
+    onclick=${() => removeVertex(e, interaction, mapview)}>
     ${mapp.dictionary.delete_vertex}`);
   }
 
@@ -276,20 +345,19 @@ function multipolygon(e, mapview, params) {
     );
 
     if (remaining.length === 0) {
-      // If they deleted the last part, end the interaction and nullify
-      mapview.interaction.finish();
-      mapview.interaction.callback?.(null);
+      // The last part is deleted. The finish method calls the callback with null.
+      interaction.finish(null);
     } else {
       // Apply the filtered coordinates back to the geometry
       params.geom.setCoordinates(remaining.map((p) => p.getCoordinates()));
 
       // Refresh the visual display
-      mapview.interaction.source.clear();
-      mapview.interaction.source.addFeature(mapview.interaction.Feature);
+      interaction.source.clear();
+      interaction.source.addFeature(interaction.Feature);
 
-      mapview.interaction.interaction.dispatchEvent({
+      interaction.interaction.dispatchEvent({
         type: 'modifyend',
-        features: new ol.Collection([mapview.interaction.Feature]),
+        features: new ol.Collection([interaction.Feature]),
       });
     }
   }

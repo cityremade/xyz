@@ -13,7 +13,6 @@
   "scripts": {
     "dev": "varlock run -- node --inspect server.js",
     "test": "varlock run --path ../../varlock/vanilla.env.schema --path ../../varlock/vanilla.env -- vitest run",
-    "test:watch": "varlock run --path ../../varlock/vanilla.env.schema --path ../../varlock/vanilla.env -- vitest",
     "test:coverage": "varlock run --path ../../varlock/vanilla.env.schema --path ../../varlock/vanilla.env -- vitest run --coverage",
     "workspace:cache": "varlock run -- node ./utils/cache-workspace.js"
   },
@@ -25,16 +24,20 @@
     "@aws-sdk/client-s3": "catalog:",
     "@aws-sdk/cloudfront-signer": "catalog:",
     "@aws-sdk/s3-request-presigner": "catalog:",
+    "@opentelemetry/exporter-trace-otlp-http": "catalog:",
+    "@opentelemetry/resources": "catalog:",
+    "@opentelemetry/sdk-trace-node": "catalog:",
     "resend": "catalog:"
   },
   "dependencies": {
+    "@opentelemetry/api": "catalog:",
+    "@varlock/google-secret-manager-plugin": "catalog:",
     "bcrypt": "catalog:",
     "cookie-parser": "catalog:",
     "express": "catalog:",
     "express-rate-limit": "catalog:",
     "jsonwebtoken": "catalog:",
     "pg": "catalog:",
-    "@varlock/google-secret-manager-plugin": "catalog:",
     "varlock": "catalog:"
   }
 }

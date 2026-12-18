@@ -4,6 +4,7 @@ The query module exports the [SQL] query method to pass queries to dbs connectio
 @requires /utils/dbs
 @requires /utils/logger
 @requires /utils/sqlFilter
+@requires /utils/telemetry
 @requires /workspace/cache
 @requires /workspace/getLayer
 @requires /workspace/getTemplate
@@ -14,6 +15,7 @@ The query module exports the [SQL] query method to pass queries to dbs connectio
 import dbs_connections from './utils/dbs.js';
 import logger from './utils/logger.js';
 import sqlFilter from './utils/sqlFilter.js';
+import { setRequestAttributes } from './utils/telemetry.js';
 import workspaceCache from './workspace/cache.js';
 import composeObj from './workspace/composeObj.js';
 import getLayer from './workspace/getLayer.js';
@@ -28,11 +30,15 @@ The [SQL] query method requests a query template from the getTemplate method and
 
 The layerQuery() method must be awaited to check whether params are referenced in a role restricted JSON layer.
 
+A template with an authorize method is checked with the request params, including the request body and the layer composed for the requesting user. The location write templates are authorized by the layer config, eg. location_update requires editable infoj entries. A 403 is sent if the authorize method returns an Error. With the LOCATION_WRITES=legacy xyzEnv a warning is logged instead and the query is executed.
+
 The query method assigns and checks the dbs connection for the query template.
 
 A query string must returned from the getQueryFromTemplate() method.
 
 The query and SQL params to be substituted in the database process are send to the dbs_connection.
+
+The dbs_connection is called with a params object holding the query, variables, statement timeout, and nonblocking flag. The res.locals object is assigned as params.locals, so that a composing host can hand values set by its middleware to a dbs_connection it replaced. Clients cannot write to res.locals.
 
 The rows returned from the dbs_connection are then passed to the sendRows() method.
 
@@ -44,7 +50,6 @@ The rows returned from the dbs_connection are then passed to the sendRows() meth
 @property {boolean} [params.value_only] Return a single value from one row.
 @property {boolean} [params.reduce] Reduce query response to a values array.
 @property {boolean} [params.nonblocking] Execute a nonblocking query.
-@property {integer} [params.statement_timeout] Timeout for database connection.
 */
 export default async function query(req, res) {
   Object.assign(req.params, req._params);
@@ -100,6 +105,23 @@ export default async function query(req, res) {
     return;
   }
 
+  if (req.body) {
+    // Assign body to params to enable reserved %{body} parameter.
+    req.params.body = req.params.stringifyBody
+      ? JSON.stringify(req.body)
+      : req.body;
+  }
+
+  const denied = authorizeTemplate(req, template);
+
+  if (denied) {
+    res
+      .status(403)
+      .setHeader('Content-Type', 'text/plain')
+      .send(denied.message);
+    return;
+  }
+
   // Use layer dbs if defined, or workspace dbs, or provided dbs in the query.
   template.dbs ??= req.params.layer?.dbs || req.params.workspace.dbs;
 
@@ -118,7 +140,11 @@ export default async function query(req, res) {
 
   template.nonblocking ??= req.params.nonblocking;
 
-  template.statement_timeout ??= req.params.statement_timeout;
+  setRequestAttributes({
+    'xyz.query.template': template.key ?? req.params.template,
+    'xyz.layer': req.params.layer?.key,
+    'xyz.dbs': template.dbs,
+  });
 
   logger(req.params, 'query_params');
 
@@ -131,23 +157,64 @@ export default async function query(req, res) {
 
   logger(query, 'query');
 
-  const queryPromise = dbs_connections[template.dbs](
+  // The dbs module ignores params.locals, which a connection replaced by the host may read.
+  const params = {
+    locals: res.locals,
+    nonblocking: template.nonblocking,
     query,
-    req.params.SQL,
-    template.statement_timeout,
-  );
+    timeout: template.statement_timeout,
+    variables: req.params.SQL,
+  };
 
-  // Nonblocking queries will not wait for results but return immediately.
+  // Nonblocking queries will not wait for results but return once the query is sent.
   if (template.nonblocking) {
+    const connected = await dbs_connections[template.dbs](params);
+
+    if (connected instanceof Error) {
+      return res
+        .status(503)
+        .setHeader('Content-Type', 'text/plain')
+        .send('Failed to connect to database.');
+    }
+
     return res
       .status(202)
       .send(`Non blocking request sent at ${new Date().toISOString()}.`);
   }
 
-  // Run the query
-  const rows = await queryPromise;
+  const rows = await dbs_connections[template.dbs](params);
 
   sendRows(res, template, rows);
+}
+
+/**
+@function authorizeTemplate
+
+@description
+Write templates check the request against the layer composed for the user, eg. location_update requires editable infoj entries. The authorize method of the template returns an Error if the request is not permitted.
+
+The LOCATION_WRITES=legacy xyzEnv permits writes which are not authorized by the layer config. A warning is logged for each such write.
+
+@param {req} req HTTP request.
+@param {object} template Request template.
+@property {function} [template.authorize] Returns an Error if the request params are not permitted.
+@returns {Error|undefined} The Error of a denied request.
+*/
+function authorizeTemplate(req, template) {
+  if (typeof template.authorize !== 'function') return;
+
+  const denied = template.authorize(req.params);
+
+  if (!(denied instanceof Error)) return;
+
+  if (xyzEnv.LOCATION_WRITES === 'legacy') {
+    console.warn(
+      `LOCATION_WRITES=legacy permitted an unauthorized write. ${denied.message}`,
+    );
+    return;
+  }
+
+  return denied;
 }
 
 /**
@@ -184,9 +251,19 @@ async function layerQuery(req, res) {
     delete req.params.filter;
     delete req.params.viewport;
     return;
-  } else if (typeof req.params.layer === 'string') {
-    req.params.layer = await getLayer(req.params);
   }
+
+  // The request params middleware may parse a layer param as boolean or array.
+  // The layer must be a key string to be checked by the getLayer method.
+  if (typeof req.params.layer !== 'string') {
+    res
+      .status(400)
+      .setHeader('Content-Type', 'text/plain')
+      .send('The layer param must be a layer key string.');
+    return;
+  }
+
+  req.params.layer = await getLayer(req.params);
 
   // getLayer will return error on role restrictions.
   if (req.params.layer instanceof Error) {
@@ -220,14 +297,27 @@ async function layerQuery(req, res) {
   }
 
   // Defined in the layer a default filter cannot be altered by the request.
+  // The workspace layer.filter.default may be a SQL string.
   const filterDefault = req.params.layer.filter?.default
-    ? `AND ${sqlFilter(req.params.layer.filter.default, req)}`
+    ? `AND ${sqlFilter(req.params.layer.filter.default, req, { allowSQLString: true })}`
     : '';
 
   // The current filter is defined in the request params.
-  const filterCurrent = req.params.filter
-    ? `AND ${sqlFilter(JSON.parse(req.params.filter), req)}`
-    : '';
+  let filterCurrent = '';
+
+  if (req.params.filter) {
+    const filter = parseRequestFilter(req.params.filter, 'filter');
+
+    if (filter instanceof Error) {
+      res
+        .status(400)
+        .setHeader('Content-Type', 'text/plain')
+        .send(filter.message);
+      return;
+    }
+
+    filterCurrent = `AND ${sqlFilter(filter, req)}`;
+  }
 
   // Create filter condition for SQL query.
   req.params.filter = `${filterDefault} ${filterCurrent}`;
@@ -245,7 +335,23 @@ async function layerQuery(req, res) {
       return;
     }
 
-    const viewport = req.params.viewport.split(',');
+    // The viewport is written into the SQL string. The bounds must be finite numbers and the srids must be integers.
+    const viewport = req.params.viewport.split(',').map(Number);
+
+    // The geom param may be provided by the request and is written into the SQL string.
+    if (
+      viewport.length !== 5 ||
+      !viewport.slice(0, 4).every(Number.isFinite) ||
+      !Number.isInteger(viewport[4]) ||
+      !Number.isInteger(Number(req.params.srid)) ||
+      !/^[A-Za-z0-9,"'._-\s]*$/.test(req.params.geom)
+    ) {
+      res
+        .status(400)
+        .setHeader('Content-Type', 'text/plain')
+        .send(`Invalid viewport param on ${req.params.layer.key} layer.`);
+      return;
+    }
 
     req.params.viewport = `AND
       ST_Intersects(
@@ -255,8 +361,8 @@ async function layerQuery(req, res) {
             ${viewport[1]},
             ${viewport[2]},
             ${viewport[3]},
-            ${Number.parseInt(viewport[4])}),
-          ${req.params.srid}),
+            ${viewport[4]}),
+          ${Number(req.params.srid)}),
         ${req.params.geom})`;
   }
 
@@ -485,11 +591,45 @@ async function infojMap(req, res) {
 }
 
 /**
+@function parseRequestFilter
+
+@description
+The method parses a filter or sqlFilter request param as JSON.
+
+A request filter must be a filter object or an array of filter objects. Any other value, eg. a JSON string which would be returned as a raw SQL condition by the sqlFilter module, will return an error.
+
+@param {string} param The request param value.
+@param {string} key The request param key for the error message.
+@returns {Object|Array|Error} The parsed filter or an error.
+*/
+function parseRequestFilter(param, key) {
+  let filter;
+
+  try {
+    filter = JSON.parse(param);
+  } catch {
+    return new Error(`The ${key} param must be valid JSON.`);
+  }
+
+  const isFilterObject = (obj) =>
+    obj !== null && typeof obj === 'object' && !Array.isArray(obj);
+
+  if (
+    isFilterObject(filter) ||
+    (Array.isArray(filter) && filter.every(isFilterObject))
+  ) {
+    return filter;
+  }
+
+  return new Error(
+    `The ${key} param must be a filter object or an array of filter objects.`,
+  );
+}
+
+/**
 @function getQueryFromTemplate
 
 @description
-The method will assign the body param from the request body object in a post query.
-
 The template.render method will be called to return a query string.
 
 An error will be returned if the template object does not have a template string.
@@ -516,13 +656,6 @@ An error will be returned if the substitution fails.
 @returns {string} A PostgreSQL query string.
 */
 function getQueryFromTemplate(req, template) {
-  if (req.body) {
-    // Assign body to params to enable reserved %{body} parameter.
-    req.params.body = req.params.stringifyBody
-      ? JSON.stringify(req.body)
-      : req.body;
-  }
-
   try {
     if (typeof template.render === 'function') {
       // Render template string from template.render() function.
@@ -534,9 +667,13 @@ function getQueryFromTemplate(req, template) {
       return new Error('Unable to parse template string.');
     }
 
-    if (req.params.sqlFilter) {
+    if (req.params.sqlFilter && req.params.filter == null) {
       // The sqlFilter must not override the filter set by the layer query.
-      req.params.filter ??= `AND ${sqlFilter(JSON.parse(req.params.sqlFilter), req)}`;
+      const filter = parseRequestFilter(req.params.sqlFilter, 'sqlFilter');
+
+      if (filter instanceof Error) throw filter;
+
+      req.params.filter = `AND ${sqlFilter(filter, req)}`;
     }
 
     // Returns -1 if ${filter} not found in template

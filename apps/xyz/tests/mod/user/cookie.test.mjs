@@ -154,6 +154,33 @@ describe('cookie:', async () => {
     expect(status).toEqual(500);
   });
 
+  it.each([
+    ['an API key', { api: true }],
+    ['the cookie issued for an API key', { api: true, from_token: true }],
+  ])('does not renew %s as a session cookie', async (_, claims) => {
+    const secret = crypto.randomUUID();
+
+    globalThis.xyzEnv.SECRET = secret;
+
+    aclFn.mockClear();
+
+    const { req, res } = createMocks({
+      cookies: {
+        TEST: jwt.sign(
+          { email: 'test@geolytix.co.uk', roles: [], ...claims },
+          secret,
+        ),
+      },
+      params: {},
+    });
+
+    await cookie(req, res);
+
+    expect(res.statusCode).toEqual(401);
+    expect(res.getHeader('Set-Cookie')).toMatch(/^TEST=null; Max-Age=0;/);
+    expect(aclFn).not.toHaveBeenCalled();
+  });
+
   it('blocked user', async () => {
     const user = {
       email: 'test@geolytix.co.uk',
@@ -196,7 +223,7 @@ describe('cookie:', async () => {
     expect(status).toEqual(403);
   });
 
-  it('saml user', async () => {
+  it('carries the SAML logout claims over to the new cookie', async () => {
     const user = {
       email: 'test@geolytix.co.uk',
       roles: [],
@@ -207,7 +234,11 @@ describe('cookie:', async () => {
       email: 'test@geolytix.co.uk',
       roles: [],
       admin: false,
+      nameID: 'name-id',
+      nameIDFormat: 'urn:oasis:names:tc:SAML:2.0:nameid-format:persistent',
+      nameQualifier: 'https://idp.example.com',
       sessionIndex: crypto.randomUUID(),
+      spNameQualifier: 'https://sp.example.com',
     };
 
     const secret = crypto.randomUUID();
@@ -242,7 +273,13 @@ describe('cookie:', async () => {
       }
     });
 
-    expect(Object.hasOwn(token, 'sessionIndex')).toBeTruthy();
+    expect(token).toMatchObject({
+      nameID: samlUser.nameID,
+      nameIDFormat: samlUser.nameIDFormat,
+      nameQualifier: samlUser.nameQualifier,
+      sessionIndex: samlUser.sessionIndex,
+      spNameQualifier: samlUser.spNameQualifier,
+    });
   });
 
   it('carries the authorization_provider property over to the new cookie', async () => {

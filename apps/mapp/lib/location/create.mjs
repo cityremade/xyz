@@ -63,9 +63,12 @@ export default async function createLocation(feature, interaction, layer) {
           template: 'location_new',
         }),
     });
+
+    // mapp.utils.xhr resolves with the Error of a failed request, it does not reject.
+    if (location.id instanceof Error) throw location.id;
   } catch (err) {
     console.error('Error saving location:', err);
-    mapp.ui.elements.alert({ text: mapp.dictionary.location_new_failed });
+    mapp.utils.alert({ text: mapp.dictionary.location_new_failed });
     return;
   }
 
@@ -101,5 +104,5 @@ export default async function createLocation(feature, interaction, layer) {
   );
 
   // Get the newly created location.
-  mapp.location.get(location);
+  void mapp.location.get(location);
 }

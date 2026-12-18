@@ -4,6 +4,7 @@ The getLocale module exports the getLocale method which is required by the getLa
 
 @requires /utils/envReplace
 @requires /utils/merge
+@requires /utils/telemetry
 @requires /workspace/cache
 @requires /workspace/composeObj
 @requires /workspace/getTemplate
@@ -13,6 +14,7 @@ The getLocale module exports the getLocale method which is required by the getLa
 
 import envReplace from '../utils/envReplace.js';
 import merge from '../utils/merge.js';
+import { withSpan } from '../utils/telemetry.js';
 import workspaceCache from './cache.js';
 import composeObj from './composeObj.js';
 import getLayer from './getLayer.js';
@@ -27,6 +29,8 @@ Nested locales can be requested by providing an array of locale keys. The first 
 
 The getLocale method will return an error if the requesting user does not have access to the locale.
 
+The params are not modified. The locale keys are read into a new array, so the caller keeps the requested params.locale.
+
 @param {Object} params
 @param {Object} [parentLocale] Locale will be merged into optional parentLocale to create a nested locale.
 @property {string} [params.locale] Locale key.
@@ -37,35 +41,83 @@ The getLocale method will return an error if the requesting user does not have a
 
 @returns {Promise<Object|Error>} JSON Locale.
 */
-export default async function getLocale(params, parentLocale) {
+export default function getLocale(params, parentLocale) {
+  return composeLocale(params, parentLocale, localeKeys(params.locale));
+}
+
+/**
+@function localeKeys
+
+@description
+Returns a new array of locale keys from the locale param. A string locale param is split on commas. An array is copied so that composing nested locales cannot modify the caller's array.
+
+@param {string|array|object} [locale] The locale param.
+@returns {array} The locale keys. The first key is the locale; the remaining keys are nested locales.
+*/
+function localeKeys(locale) {
+  if (typeof locale === 'string') return locale.split(',');
+
+  if (Array.isArray(locale)) return [...locale];
+
+  return [locale];
+}
+
+/**
+@function composeLocale
+@async
+
+@description
+Composes the locale for the first of the locale keys in a workspace.getLocale span. The remaining keys are merged as nested locales.
+
+@param {Object} params
+@param {Object} [parentLocale] Locale will be merged into optional parentLocale to create a nested locale.
+@param {array} keys The locale keys to compose.
+@returns {Promise<Object|Error>} JSON Locale.
+*/
+function composeLocale(params, parentLocale, keys) {
+  return withSpan(
+    'workspace.getLocale',
+    {
+      'xyz.locale': localeAttribute(keys),
+      'xyz.locale.layers': !!params.layers,
+      'xyz.locale.nested': !!parentLocale,
+    },
+    () => resolveLocale(params, parentLocale, keys),
+  );
+}
+
+/**
+@function localeAttribute
+
+@description
+Returns the locale keys as a string span attribute.
+
+@param {array} keys The locale keys.
+@returns {string} The comma separated locale keys.
+*/
+function localeAttribute(keys) {
+  return (
+    keys.map((key) => (typeof key === 'object' ? key?.key : key)).join(',') ||
+    undefined
+  );
+}
+
+/**
+@function resolveLocale
+@async
+
+@description
+Resolves the locale for the getLocale method.
+
+@param {Object} params
+@param {Object} [parentLocale] Locale will be merged into optional parentLocale to create a nested locale.
+@param {array} keys The locale keys to compose.
+@returns {Promise<Object|Error>} JSON Locale.
+*/
+async function resolveLocale(params, parentLocale, keys) {
   const workspace = await workspaceCache();
 
-  if (typeof params.locale === 'string') {
-    params.locale = params.locale.split(',');
-  }
-
-  let localeKey = Array.isArray(params.locale)
-    ? params.locale.shift()
-    : params.locale;
-
-  localeKey ??= 'locale';
-
-  let locale;
-
-  if (localeKey === 'locale') {
-    locale = structuredClone(workspace.locale);
-    locale.key ??= localeKey;
-  } else if (Object.hasOwn(workspace.locales, localeKey)) {
-    locale = structuredClone(workspace.locales[localeKey]);
-    locale.key ??= localeKey;
-  } else if (typeof localeKey === 'string') {
-    locale = await getTemplate(localeKey);
-    locale.key ??= localeKey;
-  }
-
-  if (typeof localeKey === 'object') {
-    locale = structuredClone(localeKey);
-  }
+  let locale = await workspaceLocale(workspace, keys[0]);
 
   // Failed to getTemplate localeKey.
   if (locale instanceof Error) {
@@ -93,9 +145,9 @@ export default async function getLocale(params, parentLocale) {
 
   locale = mergeParentLocale(locale, parentLocale);
 
-  if (Array.isArray(params.locale) && params.locale.length > 0) {
-    // Recursively call getLocale with locale as parentLocale to merge nested locales.
-    locale = await getLocale(params, locale);
+  if (keys.length > 1) {
+    // Recursively compose the remaining keys with locale as parentLocale to merge nested locales.
+    locale = await composeLocale(params, locale, keys.slice(1));
 
     // The locale must be returned to prevent processing plugins and layers on a parent locale prior to merging the nested locale.
     return locale;
@@ -110,6 +162,41 @@ export default async function getLocale(params, parentLocale) {
   }
 
   await localeLayers(locale, params);
+
+  return locale;
+}
+
+/**
+@function workspaceLocale
+@async
+
+@description
+Returns a clone of the locale for a locale key. The workspace.locale is returned if no key is provided.
+
+The locale is looked up in the workspace.locale, the workspace.locales, or the workspace templates. A locale object provided as locale key is cloned.
+
+@param {workspace} workspace The cached workspace.
+@param {string|object} [localeKey] Locale key or locale object.
+@returns {Promise<Object|Error>} JSON Locale or the getTemplate error.
+*/
+async function workspaceLocale(workspace, localeKey) {
+  localeKey ??= 'locale';
+
+  if (typeof localeKey === 'object') {
+    return structuredClone(localeKey);
+  }
+
+  let locale;
+
+  if (localeKey === 'locale') {
+    locale = structuredClone(workspace.locale);
+  } else if (Object.hasOwn(workspace.locales, localeKey)) {
+    locale = structuredClone(workspace.locales[localeKey]);
+  } else {
+    locale = await getTemplate(localeKey);
+  }
+
+  locale.key ??= localeKey;
 
   return locale;
 }
@@ -151,6 +238,19 @@ function mergeParentLocale(locale, parentLocale) {
   return locale;
 }
 
+/**
+@function localeLayers
+@async
+
+@description
+Assigns the locale layers as an array of layer objects if `params.layers` is truthy.
+
+The layers are resolved concurrently with getLayer. Each getLayer call receives its own copy of the params and only reads the shared locale, which is not modified until all layers have resolved. The layers keep the order of the locale.layers keys. Layers which return an Error, eg. without role access, are omitted.
+
+@param {Object} locale The composed locale.
+@param {Object} params
+@property {Boolean} [params.layers] Whether to retrieve layers for the locale.
+*/
 async function localeLayers(locale, params) {
   if (!params.layers) {
     return;
@@ -160,18 +260,12 @@ async function localeLayers(locale, params) {
     return;
   }
 
-  const layers = [];
-
-  for (const layerKey of Object.keys(locale.layers)) {
-    const layer = await getLayer({ ...params, layer: layerKey }, locale);
-
-    if (layer instanceof Error) {
-      continue;
-    }
-
-    layers.push(layer);
-  }
+  const layers = await Promise.all(
+    Object.keys(locale.layers).map((layerKey) =>
+      getLayer({ ...params, layer: layerKey }, locale),
+    ),
+  );
 
   // Locale layers should be returned as an array.
-  locale.layers = layers;
+  locale.layers = layers.filter((layer) => !(layer instanceof Error));
 }

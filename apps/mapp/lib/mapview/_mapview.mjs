@@ -26,6 +26,7 @@ import getBounds from './getBounds.mjs';
 
 import infotip from './infotip.mjs';
 import _draw from './interactions/draw.mjs';
+import _finish from './interactions/finish.mjs';
 import _highlight from './interactions/highlight.mjs';
 import _modify from './interactions/modify.mjs';
 import snap from './interactions/snap.mjs';
@@ -78,6 +79,9 @@ export default function decorate(mapview) {
     infotip,
     interactions: {
       draw: _draw.bind(mapview),
+      // Finishes the current interaction, eg. before a plugin assigns its own interaction.
+      // The retry function is called if the user must confirm to cancel a location interaction with changes.
+      finish: (retry) => _finish(mapview, retry),
       highlight: _highlight.bind(mapview),
       modify: _modify.bind(mapview),
       snap,
@@ -494,16 +498,36 @@ async function mapviewPromise(mapview) {
   for (const key of mapview.locale.syncPlugins) {
     if (typeof mapp.plugins[key] !== 'function') continue;
 
-    await mapp.plugins[key](mapview.locale[key], mapview);
+    await executePlugin(key, mapview);
   }
 
   // Execute all other plugin methods async.
   const asyncPlugins = Object.keys(mapview.locale)
     .filter((key) => !syncPlugins.has(key))
     .filter((key) => typeof mapp.plugins[key] === 'function')
-    .map((key) => mapp.plugins[key](mapview.locale[key], mapview));
+    .map((key) => executePlugin(key, mapview));
 
   await Promise.all(asyncPlugins);
 
   return mapview;
+}
+
+/**
+@function executePlugin
+@async
+
+@description
+The executePlugin method calls the plugin method for the locale key with the locale[key] config and the mapview as arguments.
+
+Errors thrown by the plugin method are logged and will not prevent the mapview initialisation.
+
+@param {string} key The locale key of the plugin method.
+@param {object} mapview The mapview passed to the plugin method.
+*/
+async function executePlugin(key, mapview) {
+  try {
+    await mapp.plugins[key](mapview.locale[key], mapview);
+  } catch (err) {
+    console.error(`Plugin ${key} failed to execute.`, err);
+  }
 }

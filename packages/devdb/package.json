@@ -1,0 +1,18 @@
+{
+  "name": "@geolytix/xyz-devdb",
+  "description": "PGlite with PostGIS for local testing and coding examples. Never deployed.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "start": "node start.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@electric-sql/pglite": "catalog:",
+    "@electric-sql/pglite-postgis": "catalog:",
+    "@electric-sql/pglite-socket": "catalog:"
+  }
+}
